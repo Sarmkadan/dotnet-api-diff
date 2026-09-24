@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>DotnetApiDiff</RootNamespace>
+    <AssemblyName>DotnetApiDiff</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <PackageId>dotnet-api-diff</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Detect breaking API changes between NuGet package versions as a CI gate. Extracts public API surfaces, diffs them and classifies changes by SemVer impact.</Description>
+    <PackageTags>api;breaking-changes;semver;ci;nuget</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+</Project>

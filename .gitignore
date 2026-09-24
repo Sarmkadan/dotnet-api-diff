@@ -1,0 +1,15 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+*.swp
+TestResults/
+artifacts/
+*.nupkg
+*.snupkg
+.DS_Store
