@@ -1,3 +1,9 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+
 namespace DotnetApiDiff;
 
 /// <summary>
@@ -39,8 +45,401 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(options);
-        throw new NotImplementedException();
+
+        if (source.Kind == ApiSourceKind.NuGet)
+        {
+            throw new NotSupportedException("NuGet sources require a package resolver");
+        }
+
+        if (!File.Exists(source.Path))
+        {
+            throw new FileNotFoundException($"Assembly file not found: {source.Path}", source.Path);
+        }
+
+        using var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var peReader = new PEReader(stream);
+
+        if (!peReader.HasMetadata)
+        {
+            throw new BadImageFormatException($"The file '{source.Path}' does not contain CLI metadata.");
+        }
+
+        var reader = peReader.GetMetadataReader();
+
+        var assemblyDef = reader.GetAssemblyDefinition();
+        var assemblyName = reader.GetString(assemblyDef.Name);
+        var assemblyVersion = assemblyDef.Version;
+
+        var typeProvider = new MinimalSignatureTypeProvider(reader);
+        var members = new SortedDictionary<string, ApiMember>(StringComparer.Ordinal);
+
+        foreach (var typeDefHandle in reader.TypeDefinitions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var typeDef = reader.GetTypeDefinition(typeDefHandle);
+            var typeName = reader.GetString(typeDef.Name);
+            var typeNamespace = reader.GetString(typeDef.Namespace);
+
+            // Skip <Module> and compiler-generated types.
+            if (typeName == "<Module>" || typeName.Contains('<'))
+            {
+                continue;
+            }
+
+            // Check visibility.
+            if (!IsPubliclyVisible(typeDef.Attributes))
+            {
+                continue;
+            }
+
+            // Build full type name.
+            var fullTypeName = string.IsNullOrEmpty(typeNamespace)
+                ? typeName
+                : $"{typeNamespace}.{typeName}";
+
+            // For nested types, prepend the declaring type name.
+            if (typeDef.IsNested)
+            {
+                fullTypeName = GetFullNestedTypeName(reader, typeDef);
+            }
+
+            // IgnoreInternalNamespaces: skip types whose namespace ends with ".Internal" or equals "Internal".
+            if (options.IgnoreInternalNamespaces)
+            {
+                var ns = typeDef.IsNested
+                    ? GetEffectiveNamespace(reader, typeDef)
+                    : typeNamespace;
+
+                if (ns == "Internal" || ns.EndsWith(".Internal", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+            }
+
+            var typeSignature = $"T:{fullTypeName}";
+            var typeIsObsolete = HasObsoleteAttribute(reader, typeDef.GetCustomAttributes());
+            members[typeSignature] = new ApiMember(typeSignature, ApiMemberKind.Type, fullTypeName, typeIsObsolete);
+
+            // Methods (including constructors).
+            foreach (var methodHandle in typeDef.GetMethods())
+            {
+                var methodDef = reader.GetMethodDefinition(methodHandle);
+                var methodAttrs = methodDef.Attributes;
+
+                if (!IsPublicOrProtectedMember(methodAttrs))
+                {
+                    continue;
+                }
+
+                // Skip property/event accessors and compiler-generated methods.
+                var methodName = reader.GetString(methodDef.Name);
+                if (methodName.Contains('<'))
+                {
+                    continue;
+                }
+
+                var parameterTypes = DecodeMethodParameterTypes(reader, methodDef, typeProvider);
+                var methodSig = $"M:{fullTypeName}.{methodName}({string.Join(",", parameterTypes)})";
+                var methodObsolete = HasObsoleteAttribute(reader, methodDef.GetCustomAttributes());
+                members[methodSig] = new ApiMember(methodSig, ApiMemberKind.Method, fullTypeName, methodObsolete);
+            }
+
+            // Properties.
+            foreach (var propHandle in typeDef.GetProperties())
+            {
+                var propDef = reader.GetPropertyDefinition(propHandle);
+                var propName = reader.GetString(propDef.Name);
+                var accessors = propDef.GetAccessors();
+
+                // A property is public/protected if any of its accessors is.
+                bool hasVisibleAccessor = false;
+                if (!accessors.Getter.IsNil)
+                {
+                    var getter = reader.GetMethodDefinition(accessors.Getter);
+                    if (IsPublicOrProtectedMember(getter.Attributes))
+                    {
+                        hasVisibleAccessor = true;
+                    }
+                }
+
+                if (!hasVisibleAccessor && !accessors.Setter.IsNil)
+                {
+                    var setter = reader.GetMethodDefinition(accessors.Setter);
+                    if (IsPublicOrProtectedMember(setter.Attributes))
+                    {
+                        hasVisibleAccessor = true;
+                    }
+                }
+
+                if (!hasVisibleAccessor)
+                {
+                    continue;
+                }
+
+                var propSig = $"P:{fullTypeName}.{propName}";
+                var propObsolete = HasObsoleteAttribute(reader, propDef.GetCustomAttributes());
+                members[propSig] = new ApiMember(propSig, ApiMemberKind.Property, fullTypeName, propObsolete);
+            }
+
+            // Fields.
+            foreach (var fieldHandle in typeDef.GetFields())
+            {
+                var fieldDef = reader.GetFieldDefinition(fieldHandle);
+                var fieldAttrs = fieldDef.Attributes;
+
+                if (!IsPublicOrProtectedField(fieldAttrs))
+                {
+                    continue;
+                }
+
+                var fieldName = reader.GetString(fieldDef.Name);
+                if (fieldName.Contains('<'))
+                {
+                    continue;
+                }
+
+                var fieldSig = $"F:{fullTypeName}.{fieldName}";
+                var fieldObsolete = HasObsoleteAttribute(reader, fieldDef.GetCustomAttributes());
+                members[fieldSig] = new ApiMember(fieldSig, ApiMemberKind.Field, fullTypeName, fieldObsolete);
+            }
+
+            // Events.
+            foreach (var eventHandle in typeDef.GetEvents())
+            {
+                var eventDef = reader.GetEventDefinition(eventHandle);
+                var eventName = reader.GetString(eventDef.Name);
+                var eventAccessors = eventDef.GetAccessors();
+
+                bool hasVisibleEventAccessor = false;
+                if (!eventAccessors.Adder.IsNil)
+                {
+                    var adder = reader.GetMethodDefinition(eventAccessors.Adder);
+                    if (IsPublicOrProtectedMember(adder.Attributes))
+                    {
+                        hasVisibleEventAccessor = true;
+                    }
+                }
+
+                if (!hasVisibleEventAccessor && !eventAccessors.Remover.IsNil)
+                {
+                    var remover = reader.GetMethodDefinition(eventAccessors.Remover);
+                    if (IsPublicOrProtectedMember(remover.Attributes))
+                    {
+                        hasVisibleEventAccessor = true;
+                    }
+                }
+
+                if (!hasVisibleEventAccessor)
+                {
+                    continue;
+                }
+
+                var eventSig = $"E:{fullTypeName}.{eventName}";
+                var eventObsolete = HasObsoleteAttribute(reader, eventDef.GetCustomAttributes());
+                members[eventSig] = new ApiMember(eventSig, ApiMemberKind.Event, fullTypeName, eventObsolete);
+            }
+        }
+
+        var surface = new ApiSurface(assemblyName, assemblyVersion, members);
+        return Task.FromResult(surface);
     }
+
+    private static bool IsPubliclyVisible(TypeAttributes attributes)
+    {
+        var visibility = attributes & TypeAttributes.VisibilityMask;
+        return visibility == TypeAttributes.Public
+            || visibility == TypeAttributes.NestedPublic
+            || visibility == TypeAttributes.NestedFamily
+            || visibility == TypeAttributes.NestedFamORAssem;
+    }
+
+    private static bool IsPublicOrProtectedMember(MethodAttributes attributes)
+    {
+        var access = attributes & MethodAttributes.MemberAccessMask;
+        return access == MethodAttributes.Public
+            || access == MethodAttributes.Family
+            || access == MethodAttributes.FamORAssem;
+    }
+
+    private static bool IsPublicOrProtectedField(FieldAttributes attributes)
+    {
+        var access = attributes & FieldAttributes.FieldAccessMask;
+        return access == FieldAttributes.Public
+            || access == FieldAttributes.Family
+            || access == FieldAttributes.FamORAssem;
+    }
+
+    private static bool HasObsoleteAttribute(MetadataReader reader, CustomAttributeHandleCollection customAttributes)
+    {
+        foreach (var attrHandle in customAttributes)
+        {
+            var attr = reader.GetCustomAttribute(attrHandle);
+            if (attr.Constructor.Kind == HandleKind.MemberReference)
+            {
+                var memberRef = reader.GetMemberReference((MemberReferenceHandle)attr.Constructor);
+                if (memberRef.Parent.Kind == HandleKind.TypeReference)
+                {
+                    var typeRef = reader.GetTypeReference((TypeReferenceHandle)memberRef.Parent);
+                    var name = reader.GetString(typeRef.Name);
+                    var ns = reader.GetString(typeRef.Namespace);
+                    if (name == "ObsoleteAttribute" && ns == "System")
+                    {
+                        return true;
+                    }
+                }
+            }
+            else if (attr.Constructor.Kind == HandleKind.MethodDefinition)
+            {
+                var methodDef = reader.GetMethodDefinition((MethodDefinitionHandle)attr.Constructor);
+                var declaringType = reader.GetTypeDefinition(methodDef.GetDeclaringType());
+                var name = reader.GetString(declaringType.Name);
+                var ns = reader.GetString(declaringType.Namespace);
+                if (name == "ObsoleteAttribute" && ns == "System")
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string GetFullNestedTypeName(MetadataReader reader, TypeDefinition typeDef)
+    {
+        var parts = new Stack<string>();
+        parts.Push(reader.GetString(typeDef.Name));
+
+        var current = typeDef;
+        while (current.IsNested)
+        {
+            var declaringHandle = current.GetDeclaringType();
+            current = reader.GetTypeDefinition(declaringHandle);
+            parts.Push(reader.GetString(current.Name));
+        }
+
+        var ns = reader.GetString(current.Namespace);
+        var fullName = string.Join("+", parts);
+        return string.IsNullOrEmpty(ns) ? fullName : $"{ns}.{fullName}";
+    }
+
+    private static string GetEffectiveNamespace(MetadataReader reader, TypeDefinition typeDef)
+    {
+        var current = typeDef;
+        while (current.IsNested)
+        {
+            current = reader.GetTypeDefinition(current.GetDeclaringType());
+        }
+
+        return reader.GetString(current.Namespace);
+    }
+
+    private static IReadOnlyList<string> DecodeMethodParameterTypes(
+        MetadataReader reader,
+        MethodDefinition methodDef,
+        MinimalSignatureTypeProvider typeProvider)
+    {
+        var signature = methodDef.DecodeSignature(typeProvider, genericContext: null);
+        return signature.ParameterTypes;
+    }
+}
+
+/// <summary>
+/// Minimal <see cref="ISignatureTypeProvider{TType, TGenericContext}"/> that produces full type name strings
+/// from metadata signatures. Used by <see cref="MetadataApiSurfaceExtractor"/> to decode method parameter types.
+/// </summary>
+internal sealed class MinimalSignatureTypeProvider : ISignatureTypeProvider<string, object?>
+{
+    private readonly MetadataReader _reader;
+
+    /// <summary>Initializes a new instance wrapping the given metadata reader.</summary>
+    public MinimalSignatureTypeProvider(MetadataReader reader)
+    {
+        _reader = reader;
+    }
+
+    /// <inheritdoc />
+    public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode switch
+    {
+        PrimitiveTypeCode.Void => "System.Void",
+        PrimitiveTypeCode.Boolean => "System.Boolean",
+        PrimitiveTypeCode.Char => "System.Char",
+        PrimitiveTypeCode.SByte => "System.SByte",
+        PrimitiveTypeCode.Byte => "System.Byte",
+        PrimitiveTypeCode.Int16 => "System.Int16",
+        PrimitiveTypeCode.UInt16 => "System.UInt16",
+        PrimitiveTypeCode.Int32 => "System.Int32",
+        PrimitiveTypeCode.UInt32 => "System.UInt32",
+        PrimitiveTypeCode.Int64 => "System.Int64",
+        PrimitiveTypeCode.UInt64 => "System.UInt64",
+        PrimitiveTypeCode.Single => "System.Single",
+        PrimitiveTypeCode.Double => "System.Double",
+        PrimitiveTypeCode.String => "System.String",
+        PrimitiveTypeCode.Object => "System.Object",
+        PrimitiveTypeCode.IntPtr => "System.IntPtr",
+        PrimitiveTypeCode.UIntPtr => "System.UIntPtr",
+        PrimitiveTypeCode.TypedReference => "System.TypedReference",
+        _ => typeCode.ToString(),
+    };
+
+    /// <inheritdoc />
+    public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind)
+    {
+        var typeDef = reader.GetTypeDefinition(handle);
+        var name = reader.GetString(typeDef.Name);
+        var ns = reader.GetString(typeDef.Namespace);
+        return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+    }
+
+    /// <inheritdoc />
+    public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
+    {
+        var typeRef = reader.GetTypeReference(handle);
+        var name = reader.GetString(typeRef.Name);
+        var ns = reader.GetString(typeRef.Namespace);
+        return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+    }
+
+    /// <inheritdoc />
+    public string GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
+    {
+        var typeSpec = reader.GetTypeSpecification(handle);
+        return typeSpec.DecodeSignature(this, genericContext);
+    }
+
+    /// <inheritdoc />
+    public string GetSZArrayType(string elementType) => $"{elementType}[]";
+
+    /// <inheritdoc />
+    public string GetArrayType(string elementType, ArrayShape shape) => $"{elementType}[{new string(',', shape.Rank - 1)}]";
+
+    /// <inheritdoc />
+    public string GetByReferenceType(string elementType) => $"{elementType}&";
+
+    /// <inheritdoc />
+    public string GetPointerType(string elementType) => $"{elementType}*";
+
+    /// <inheritdoc />
+    public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments) =>
+        $"{genericType}<{string.Join(",", typeArguments)}>";
+
+    /// <inheritdoc />
+    public string GetGenericMethodParameter(object? genericContext, int index) => $"!!{index}";
+
+    /// <inheritdoc />
+    public string GetGenericTypeParameter(object? genericContext, int index) => $"!{index}";
+
+    /// <inheritdoc />
+    public string GetFunctionPointerType(MethodSignature<string> signature) => "delegate*";
+
+    /// <inheritdoc />
+    public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+
+    /// <inheritdoc />
+    public string GetPinnedType(string elementType) => elementType;
+
+    /// <inheritdoc />
+    public string GetTypeFromSerializedName(string name) => name;
 }
 
 /// <summary>Default signature-keyed comparer.</summary>
