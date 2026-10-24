@@ -80,11 +80,94 @@ public sealed record ApiSurface(
 /// <param name="Kind">Which kind of member this is.</param>
 /// <param name="DeclaringType">Full name of the declaring type, or the type itself for <see cref="ApiMemberKind.Type"/>.</param>
 /// <param name="IsObsolete">Whether the member carries <c>[Obsolete]</c>.</param>
+/// <exception cref="ArgumentNullException"><paramref name="Signature"/> or <paramref name="DeclaringType"/> is <see langword="null"/>.</exception>
+/// <exception cref="ArgumentException"><paramref name="Signature"/> or <paramref name="DeclaringType"/> is whitespace, <paramref name="Kind"/> is not a defined value, or <paramref name="Signature"/> does not start with the prefix for <paramref name="Kind"/>.</exception>
 public sealed record ApiMember(
     string Signature,
     ApiMemberKind Kind,
     string DeclaringType,
-    bool IsObsolete);
+    bool IsObsolete)
+{
+    // Field initializers read the primary-constructor parameters, so construction is validated.
+    // The init accessors validate again, so `with` expressions are validated as well.
+    private string _signature = ValidateSignature(Signature, Kind);
+    private ApiMemberKind _kind = ValidateKind(Kind);
+    private string _declaringType = ValidateDeclaringType(DeclaringType);
+
+    /// <summary>
+    /// Canonical, language-neutral signature used as the identity of the member. Never null, empty or whitespace,
+    /// and always starts with the prefix for <see cref="Kind"/> (<c>T:</c>, <c>M:</c>, <c>P:</c>, <c>F:</c> or <c>E:</c>).
+    /// </summary>
+    /// <remarks>
+    /// Setting it through <c>with</c> is checked against the current <see cref="Kind"/>; setting <see cref="Kind"/> through <c>with</c> is checked against the current <see cref="Signature"/>.
+    /// A <c>with</c> expression that changes both at once must therefore keep the old value compatible with the new one, or be split into two steps.
+    /// </remarks>
+    public string Signature
+    {
+        get => _signature;
+        init => _signature = ValidateSignature(value, _kind);
+    }
+
+    /// <summary>Which kind of member this is. Always a defined <see cref="ApiMemberKind"/> value.</summary>
+    /// <remarks>Setting it through <c>with</c> also checks that the current <see cref="Signature"/> carries the prefix for the new kind.</remarks>
+    public ApiMemberKind Kind
+    {
+        get => _kind;
+        init
+        {
+            ValidateSignature(_signature, value);
+            _kind = value;
+        }
+    }
+
+    /// <summary>Full name of the declaring type, or the type itself for <see cref="ApiMemberKind.Type"/>. Never null, empty or whitespace.</summary>
+    public string DeclaringType
+    {
+        get => _declaringType;
+        init => _declaringType = ValidateDeclaringType(value);
+    }
+
+    private static string ValidateSignature(string value, ApiMemberKind kind)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, "Signature");
+
+        var expectedPrefix = PrefixFor(ValidateKind(kind));
+        if (!value.StartsWith(expectedPrefix, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Signature '{value}' must start with '{expectedPrefix}' for kind {kind}.",
+                "Signature");
+        }
+
+        return value;
+    }
+
+    private static ApiMemberKind ValidateKind(ApiMemberKind value)
+    {
+        if (!Enum.IsDefined(value))
+        {
+            throw new ArgumentException($"Value {(int)value} is not a defined {nameof(ApiMemberKind)} value.", "Kind");
+        }
+
+        return value;
+    }
+
+    private static string ValidateDeclaringType(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, "DeclaringType");
+        return value;
+    }
+
+    private static string PrefixFor(ApiMemberKind kind) => kind switch
+    {
+        ApiMemberKind.Type => "T:",
+        ApiMemberKind.Method => "M:",
+        ApiMemberKind.Property => "P:",
+        ApiMemberKind.Field => "F:",
+        ApiMemberKind.Event => "E:",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported member kind."),
+    };
+}
 
 /// <summary>Kinds of public members tracked by the comparer.</summary>
 public enum ApiMemberKind
