@@ -450,8 +450,38 @@ public sealed class ApiComparer : IApiComparer
     {
         ArgumentNullException.ThrowIfNull(baseline);
         ArgumentNullException.ThrowIfNull(candidate);
-        throw new NotImplementedException();
+
+        // SortedSet keeps the union of keys in ordinal order, so the output is deterministic.
+        var signatures = new SortedSet<string>(baseline.Members.Keys, StringComparer.Ordinal);
+        signatures.UnionWith(candidate.Members.Keys);
+
+        var changes = new List<ApiChange>();
+        foreach (var signature in signatures)
+        {
+            var inBaseline = baseline.Members.TryGetValue(signature, out var before);
+            var inCandidate = candidate.Members.TryGetValue(signature, out var after);
+
+            if (!inBaseline)
+            {
+                changes.Add(new ApiChange(ApiChangeKind.Added, signature, ChangeSeverity.None, string.Empty));
+            }
+            else if (!inCandidate)
+            {
+                changes.Add(new ApiChange(ApiChangeKind.Removed, signature, ChangeSeverity.None, string.Empty));
+            }
+            else if (!HasSameShape(before!, after!))
+            {
+                changes.Add(new ApiChange(ApiChangeKind.Modified, signature, ChangeSeverity.None, string.Empty));
+            }
+        }
+
+        return changes;
     }
+
+    private static bool HasSameShape(ApiMember before, ApiMember after) =>
+        before.Kind == after.Kind
+        && before.IsObsolete == after.IsObsolete
+        && string.Equals(before.DeclaringType, after.DeclaringType, StringComparison.Ordinal);
 }
 
 /// <summary>Classifier implementing SemVer 2.0 rules for .NET public APIs.</summary>

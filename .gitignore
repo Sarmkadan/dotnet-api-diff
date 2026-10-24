@@ -13,3 +13,5 @@ artifacts/
 *.nupkg
 *.snupkg
 .DS_Store
+BenchmarkDotNet.Artifacts/
+.aider*
