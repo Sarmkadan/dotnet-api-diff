@@ -491,7 +491,63 @@ public sealed class SemVerBreakingChangeClassifier : IBreakingChangeClassifier
     public ApiChange Classify(ApiChange change, ApiSurface baseline, ApiSurface candidate, ApiDiffOptions options)
     {
         ArgumentNullException.ThrowIfNull(change);
-        throw new NotImplementedException();
+        ArgumentNullException.ThrowIfNull(baseline);
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(options);
+
+        return change.Kind switch
+        {
+            ApiChangeKind.Added => change with
+            {
+                Severity = ChangeSeverity.Additive,
+                Rationale = "New public member; consumers unaffected.",
+            },
+            ApiChangeKind.Removed => ClassifyRemoval(change, baseline, options),
+            ApiChangeKind.Modified => ClassifyModification(change, baseline, candidate),
+            _ => throw new ArgumentOutOfRangeException(nameof(change), change.Kind, "Unknown change kind."),
+        };
+    }
+
+    private static ApiChange ClassifyRemoval(ApiChange change, ApiSurface baseline, ApiDiffOptions options)
+    {
+        if (options.AllowRemovingObsoleteMembers && baseline.Members[change.Member].IsObsolete)
+        {
+            return change with
+            {
+                Severity = ChangeSeverity.None,
+                Rationale = "Member was [Obsolete] in the baseline; removal allowed by the [Obsolete] policy (AllowRemovingObsoleteMembers).",
+            };
+        }
+
+        return change with
+        {
+            Severity = ChangeSeverity.Breaking,
+            Rationale = "Public member removed; consumers calling it will fail to compile or load.",
+        };
+    }
+
+    private static ApiChange ClassifyModification(ApiChange change, ApiSurface baseline, ApiSurface candidate)
+    {
+        var before = baseline.Members[change.Member];
+        var after = candidate.Members[change.Member];
+
+        // The only allowed difference is a new [Obsolete] marker: the member is still callable.
+        var onlyBecameObsolete = before.Kind == after.Kind
+            && string.Equals(before.DeclaringType, after.DeclaringType, StringComparison.Ordinal)
+            && !before.IsObsolete
+            && after.IsObsolete;
+
+        return onlyBecameObsolete
+            ? change with
+            {
+                Severity = ChangeSeverity.None,
+                Rationale = "Member marked obsolete; still callable.",
+            }
+            : change with
+            {
+                Severity = ChangeSeverity.Breaking,
+                Rationale = "Signature or shape changed.",
+            };
     }
 
     /// <inheritdoc />
