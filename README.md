@@ -43,6 +43,51 @@ foreach (ApiChange change in result.Changes)
 return result.IsCompatibleWithDeclaredVersion ? 0 : 1;
 ```
 
+## Configuration
+
+All settings live on `ApiDiffOptions`. `Baseline` and `Candidate` are required; every other property has a default.
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `Baseline` | `ApiSource` | required | The baseline (previously released) assembly. |
+| `Candidate` | `ApiSource` | required | The candidate (new) assembly to compare against the baseline. |
+| `DeclaredVersion` | `string?` | `null` | The version the candidate claims to be (e.g. `2.4.0`). When set, the result reports whether that version is compatible with the detected changes. |
+| `SuppressionsFile` | `string?` | `null` | Path to a JSON suppression file listing accepted breaking changes. |
+| `FailOnBreaking` | `bool` | `true` | Whether the engine should treat unaccepted breaking changes as a failure. |
+| `AllowRemovingObsoleteMembers` | `bool` | `false` | Whether members marked `[Obsolete]` in the baseline may be removed without a major bump. |
+| `IgnoreInternalNamespaces` | `bool` | `true` | Whether types in namespaces ending with `.Internal` are excluded from the comparison. |
+| `PackageCacheDirectory` | `string?` | `null` | Optional directory used to cache downloaded NuGet packages. |
+
+### Sources
+
+A source is either a local assembly file or a NuGet package version:
+
+```csharp
+// Local file
+ApiSource.FromFile("bin/Release/net8.0/Acme.Sdk.dll");
+
+// NuGet package from a custom feed (the feed parameter defaults to nuget.org)
+ApiSource.FromNuGet("Acme.Sdk", "2.3.0", "https://pkgs.dev.azure.com/acme/_packaging/feed/nuget/v3/index.json");
+```
+
+### Suppressions
+
+Intentional breaking changes can be accepted in a file referenced by `SuppressionsFile`:
+
+```json
+{
+  "suppressions": [
+    {
+      "member": "M:Acme.Sdk.Client.Connect(System.String)",
+      "kind": "Removed",
+      "justification": "Replaced by ConnectAsync; announced in 2.x deprecation notice"
+    }
+  ]
+}
+```
+
+Each entry needs a `member` signature and a non-empty `justification`. Suppressed changes stay in `ApiDiffResult.Changes` with `IsSuppressed = true`, but they are excluded from `BreakingChanges` and do not contribute to `RequiredBump`.
+
 ## Installation
 
 ```bash
