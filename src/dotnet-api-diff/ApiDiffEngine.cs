@@ -30,10 +30,31 @@ public sealed class ApiDiffEngine : IApiDiffEngine
     }
 
     /// <inheritdoc />
-    public Task<ApiDiffResult> CompareAsync(ApiDiffOptions options, CancellationToken cancellationToken = default)
+    public async Task<ApiDiffResult> CompareAsync(ApiDiffOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        throw new NotImplementedException();
+
+        var surfaces = await Task.WhenAll(
+            _extractor.ExtractAsync(options.Baseline, options, cancellationToken),
+            _extractor.ExtractAsync(options.Candidate, options, cancellationToken)).ConfigureAwait(false);
+        var baseline = surfaces[0];
+        var candidate = surfaces[1];
+
+        var rawChanges = _comparer.Compare(baseline, candidate);
+        IReadOnlyList<ApiChange> changes = rawChanges
+            .Select(change => _classifier.Classify(change, baseline, candidate, options))
+            .ToList();
+
+        if (options.SuppressionsFile is not null)
+        {
+            var suppressions = await SuppressionFile.LoadAsync(options.SuppressionsFile, cancellationToken).ConfigureAwait(false);
+            changes = new SuppressionMatcher(suppressions).Apply(changes);
+        }
+
+        var requiredBump = _classifier.ComputeRequiredBump(changes.Where(change => !change.IsSuppressed));
+        var isCompatible = DeclaredVersionValidator.IsCompatible(baseline.AssemblyVersion, options.DeclaredVersion, requiredBump);
+
+        return new ApiDiffResult(baseline, candidate, changes, requiredBump, isCompatible);
     }
 }
 
