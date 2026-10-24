@@ -554,6 +554,24 @@ public sealed class SemVerBreakingChangeClassifier : IBreakingChangeClassifier
     public SemVerBump ComputeRequiredBump(IEnumerable<ApiChange> changes)
     {
         ArgumentNullException.ThrowIfNull(changes);
-        throw new NotImplementedException();
+
+        // Materialize once so the input sequence is enumerated a single time.
+        var active = changes.Where(change => !change.IsSuppressed).ToList();
+        if (active.Count == 0)
+        {
+            return SemVerBump.None;
+        }
+
+        if (active.Any(change => change.Severity == ChangeSeverity.Breaking))
+        {
+            return SemVerBump.Major;
+        }
+
+        if (active.Any(change => change.Severity == ChangeSeverity.Additive))
+        {
+            return SemVerBump.Minor;
+        }
+
+        return SemVerBump.Patch;
     }
 }
