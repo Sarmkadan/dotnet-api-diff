@@ -11,7 +11,78 @@ public sealed record ApiChange(
     string Member,
     ChangeSeverity Severity,
     string Rationale,
-    bool IsSuppressed = false);
+    bool IsSuppressed = false)
+{
+    // Field initializers read the primary-constructor parameters, so construction is validated.
+    // The init accessors validate again, so `with` expressions are validated as well.
+    private ApiChangeKind _kind = ValidateKind(Kind);
+    private string _member = ValidateMember(Member);
+    private ChangeSeverity _severity = ValidateSeverity(Severity);
+    private string _rationale = ValidateRationale(Rationale);
+
+    /// <summary>What happened to the member. Always a defined <see cref="ApiChangeKind"/> value.</summary>
+    public ApiChangeKind Kind
+    {
+        get => _kind;
+        init => _kind = ValidateKind(value);
+    }
+
+    /// <summary>Canonical signature of the affected member. Never null, empty or whitespace.</summary>
+    public string Member
+    {
+        get => _member;
+        init => _member = ValidateMember(value);
+    }
+
+    /// <summary>SemVer impact of the change. Always a defined <see cref="ChangeSeverity"/> value.</summary>
+    public ChangeSeverity Severity
+    {
+        get => _severity;
+        init => _severity = ValidateSeverity(value);
+    }
+
+    /// <summary>
+    /// Human-readable explanation of the severity. Never null; empty is allowed because raw changes produced by
+    /// <see cref="IApiComparer"/> are not classified yet.
+    /// </summary>
+    public string Rationale
+    {
+        get => _rationale;
+        init => _rationale = ValidateRationale(value);
+    }
+
+    private static ApiChangeKind ValidateKind(ApiChangeKind value)
+    {
+        if (!Enum.IsDefined(value))
+        {
+            throw new ArgumentOutOfRangeException("Kind", value, "Kind must be a defined ApiChangeKind value.");
+        }
+
+        return value;
+    }
+
+    private static string ValidateMember(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, "Member");
+        return value;
+    }
+
+    private static ChangeSeverity ValidateSeverity(ChangeSeverity value)
+    {
+        if (!Enum.IsDefined(value))
+        {
+            throw new ArgumentOutOfRangeException("Severity", value, "Severity must be a defined ChangeSeverity value.");
+        }
+
+        return value;
+    }
+
+    private static string ValidateRationale(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value, "Rationale");
+        return value;
+    }
+}
 
 /// <summary>What happened to a member between two versions.</summary>
 public enum ApiChangeKind
