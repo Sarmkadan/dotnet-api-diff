@@ -19,6 +19,8 @@ public sealed partial class NuGetPackageResolver
         "netstandard2.0",
     ];
 
+    private const int MaxServiceIndexBytes = 1024 * 1024;
+
     private readonly HttpClient _httpClient;
     private readonly string _cacheDirectory;
 
@@ -84,11 +86,14 @@ public sealed partial class NuGetPackageResolver
 
     private async Task<string> GetPackageBaseAddressAsync(string serviceIndexUrl, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await _httpClient.GetAsync(serviceIndexUrl, cancellationToken);
+        string redactedUrl = RedactUrl(serviceIndexUrl);
+
+        using HttpResponseMessage response = await _httpClient.GetAsync(
+            serviceIndexUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
 
-        string json = await response.Content.ReadAsStringAsync(cancellationToken);
-        using JsonDocument document = JsonDocument.Parse(json);
+        byte[] body = await ReadServiceIndexBodyAsync(response, redactedUrl, cancellationToken);
+        using JsonDocument document = ParseServiceIndex(body, redactedUrl);
 
         if (document.RootElement.TryGetProperty("resources", out JsonElement resources) &&
             resources.ValueKind == JsonValueKind.Array)
@@ -109,7 +114,8 @@ public sealed partial class NuGetPackageResolver
 
                 if (resource.TryGetProperty("@id", out JsonElement idElement) &&
                     idElement.ValueKind == JsonValueKind.String &&
-                    idElement.GetString() is { Length: > 0 } baseAddress)
+                    idElement.GetString() is { Length: > 0 } baseAddress &&
+                    IsAbsoluteHttpUri(baseAddress))
                 {
                     return baseAddress.EndsWith('/') ? baseAddress : baseAddress + "/";
                 }
@@ -117,7 +123,60 @@ public sealed partial class NuGetPackageResolver
         }
 
         throw new InvalidOperationException(
-            $"The service index '{serviceIndexUrl}' does not advertise a PackageBaseAddress/3.0.0 resource.");
+            $"The service index '{redactedUrl}' does not advertise a PackageBaseAddress/3.0.0 resource.");
+    }
+
+    private static async Task<byte[]> ReadServiceIndexBodyAsync(
+        HttpResponseMessage response,
+        string redactedUrl,
+        CancellationToken cancellationToken)
+    {
+        await using Stream content = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[8192];
+
+        int read;
+        while ((read = await content.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > MaxServiceIndexBytes)
+            {
+                throw new InvalidOperationException($"The service index '{redactedUrl}' is larger than 1 MB.");
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
+    }
+
+    private static JsonDocument ParseServiceIndex(byte[] body, string redactedUrl)
+    {
+        try
+        {
+            return JsonDocument.Parse(body);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"The service index '{redactedUrl}' did not return valid JSON.", ex);
+        }
+    }
+
+    private static bool IsAbsoluteHttpUri(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    /// <summary>
+    /// Reduces a URL to scheme, host, non-default port and path so that user info, query and fragment
+    /// (which often carry credentials) never reach exception messages or logs.
+    /// </summary>
+    private static string RedactUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri))
+        {
+            return "<invalid url>";
+        }
+
+        return uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.SafeUnescaped);
     }
 
     private async Task<string> EnsurePackageDownloadedAsync(
