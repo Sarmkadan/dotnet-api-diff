@@ -108,8 +108,8 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
                 continue;
             }
 
-            // Check visibility.
-            if (!IsPubliclyVisible(typeDef.Attributes))
+            // Check visibility, including every enclosing type.
+            if (!IsEffectivelyVisible(reader, typeDef))
             {
                 continue;
             }
@@ -125,17 +125,10 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
                 fullTypeName = GetFullNestedTypeName(reader, typeDef);
             }
 
-            // IgnoreInternalNamespaces: skip types whose namespace ends with ".Internal" or equals "Internal".
-            if (options.IgnoreInternalNamespaces)
+            // IgnoreInternalNamespaces: skip types declared in an internal namespace.
+            if (options.IgnoreInternalNamespaces && InternalNamespaceFilter.IsInternalNamespace(fullTypeName))
             {
-                var ns = typeDef.IsNested
-                    ? GetEffectiveNamespace(reader, typeDef)
-                    : typeNamespace;
-
-                if (ns == "Internal" || ns.EndsWith(".Internal", StringComparison.Ordinal))
-                {
-                    continue;
-                }
+                continue;
             }
 
             var typeSignature = $"T:{fullTypeName}";
@@ -161,7 +154,9 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
                 }
 
                 var parameterTypes = DecodeMethodParameterTypes(reader, methodDef, typeProvider);
-                var methodSig = $"M:{fullTypeName}.{methodName}({string.Join(",", parameterTypes)})";
+                var genericArity = methodDef.GetGenericParameters().Count;
+                var arityMarker = genericArity > 0 ? $"``{genericArity}" : string.Empty;
+                var methodSig = $"M:{fullTypeName}.{methodName}{arityMarker}({string.Join(",", parameterTypes)})";
                 var methodObsolete = HasObsoleteAttribute(reader, methodDef.GetCustomAttributes());
                 members[methodSig] = new ApiMember(methodSig, ApiMemberKind.Method, fullTypeName, methodObsolete);
             }
@@ -198,7 +193,10 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
                     continue;
                 }
 
-                var propSig = $"P:{fullTypeName}.{propName}";
+                var propParameterTypes = propDef.DecodeSignature(typeProvider, genericContext: null).ParameterTypes;
+                var propSig = propParameterTypes.Length > 0
+                    ? $"P:{fullTypeName}.{propName}({string.Join(",", propParameterTypes)})"
+                    : $"P:{fullTypeName}.{propName}";
                 var propObsolete = HasObsoleteAttribute(reader, propDef.GetCustomAttributes());
                 members[propSig] = new ApiMember(propSig, ApiMemberKind.Property, fullTypeName, propObsolete);
             }
@@ -275,6 +273,25 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
             || visibility == TypeAttributes.NestedFamORAssem;
     }
 
+    private static bool IsEffectivelyVisible(MetadataReader reader, TypeDefinition typeDef)
+    {
+        var current = typeDef;
+        while (true)
+        {
+            if (!IsPubliclyVisible(current.Attributes))
+            {
+                return false;
+            }
+
+            if (!current.IsNested)
+            {
+                return true;
+            }
+
+            current = reader.GetTypeDefinition(current.GetDeclaringType());
+        }
+    }
+
     private static bool IsPublicOrProtectedMember(MethodAttributes attributes)
     {
         var access = attributes & MethodAttributes.MemberAccessMask;
@@ -342,17 +359,6 @@ public sealed class MetadataApiSurfaceExtractor : IApiSurfaceExtractor
         var ns = reader.GetString(current.Namespace);
         var fullName = string.Join("+", parts);
         return string.IsNullOrEmpty(ns) ? fullName : $"{ns}.{fullName}";
-    }
-
-    private static string GetEffectiveNamespace(MetadataReader reader, TypeDefinition typeDef)
-    {
-        var current = typeDef;
-        while (current.IsNested)
-        {
-            current = reader.GetTypeDefinition(current.GetDeclaringType());
-        }
-
-        return reader.GetString(current.Namespace);
     }
 
     private static IReadOnlyList<string> DecodeMethodParameterTypes(

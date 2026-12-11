@@ -113,7 +113,7 @@ changes are expected in a minor release.
 Each `ApiChange` has a `Kind` (`ApiChangeKind`) and a `Severity` (`ChangeSeverity`). `Member` is the canonical signature
 with a prefix for the member type (`T:` type, `M:` method or constructor, `P:` property, `F:` field, `E:` event). Method
 signatures contain parameter types but not return types, so a `Modified` change is only produced when a member's
-`[Obsolete]` state changes.
+`[Obsolete]` state changes. A generic method carries a doc-comment-style arity marker (` ``N `, for example `M:Acme.Sdk.Client.Convert``1(System.String)`), and a property with index parameters lists them in parentheses (for example `P:Acme.Sdk.Grid.Item(System.Int32)`); plain properties have no parentheses.
 
 | `Kind` | `Severity` | Example `Member` | Rationale (as reported) |
 |--------|------------|------------------|-------------------------|
