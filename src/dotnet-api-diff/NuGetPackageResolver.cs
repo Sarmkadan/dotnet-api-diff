@@ -11,15 +11,20 @@ namespace DotnetApiDiff;
 /// </summary>
 public sealed partial class NuGetPackageResolver
 {
-    private static readonly string[] PreferredTargetFrameworks =
-    [
-        "net8.0",
-        "net6.0",
-        "netstandard2.1",
-        "netstandard2.0",
-    ];
-
     private const int MaxServiceIndexBytes = 1024 * 1024;
+
+    // Ranks are family * FamilyStride - version, so a lower rank wins and families never overlap (versions stay below FamilyStride).
+    private const int FamilyStride = 1_000_000;
+
+    private enum FrameworkFamily
+    {
+        Modern = 0,
+        NetCoreApp = 1,
+        NetStandard = 2,
+        NetFramework = 3,
+        Unknown = 4,
+        LibRoot = 5,
+    }
 
     private readonly HttpClient _httpClient;
     private readonly string _cacheDirectory;
@@ -251,16 +256,66 @@ public sealed partial class NuGetPackageResolver
 
     private static int GetFrameworkRank(string entryPath)
     {
-        // Entry layout is lib/{tfm}/{file}; anything not directly under a target-framework folder ranks last.
+        // Entry layout is lib/{tfm}/{file}; an entry directly under lib/ has no target-framework folder and ranks last.
         string[] segments = entryPath.Split('/');
-        string framework = segments.Length > 2 ? segments[1] : string.Empty;
+        if (segments.Length <= 2)
+        {
+            return (int)FrameworkFamily.LibRoot * FamilyStride;
+        }
 
-        int index = Array.FindIndex(
-            PreferredTargetFrameworks,
-            tfm => string.Equals(tfm, framework, StringComparison.OrdinalIgnoreCase));
+        string folder = segments[1];
+        (FrameworkFamily family, int version) = ParseTargetFramework(folder);
 
-        return index >= 0 ? index : PreferredTargetFrameworks.Length;
+        // A platform suffix (e.g. -windows) sorts directly after the same TFM without one.
+        int platformRank = folder.Contains('-') ? 1 : 0;
+        return (int)family * FamilyStride - version + platformRank;
     }
+
+    private static (FrameworkFamily Family, int Version) ParseTargetFramework(string folder)
+    {
+        Match dotted = DottedTargetFrameworkPattern().Match(folder);
+        if (dotted.Success)
+        {
+            int major = int.Parse(dotted.Groups["major"].Value);
+            int minor = int.Parse(dotted.Groups["minor"].Value);
+            int version = major * 1000 + minor;
+            string family = dotted.Groups["family"].Value;
+
+            if (string.Equals(family, "netcoreapp", StringComparison.OrdinalIgnoreCase))
+            {
+                return (FrameworkFamily.NetCoreApp, version);
+            }
+
+            if (string.Equals(family, "netstandard", StringComparison.OrdinalIgnoreCase))
+            {
+                return (FrameworkFamily.NetStandard, version);
+            }
+
+            return major >= 5 ? (FrameworkFamily.Modern, version) : (FrameworkFamily.Unknown, 0);
+        }
+
+        // .NET Framework folders encode the version in digits: net48 is 4.8, net462 is 4.6.2.
+        Match legacy = LegacyFrameworkPattern().Match(folder);
+        if (legacy.Success)
+        {
+            string digits = legacy.Groups["digits"].Value;
+            int patch = digits.Length == 3 ? digits[2] - '0' : 0;
+            int version = (digits[0] - '0') * 10000 + (digits[1] - '0') * 100 + patch;
+            return (FrameworkFamily.NetFramework, version);
+        }
+
+        return (FrameworkFamily.Unknown, 0);
+    }
+
+    /// <summary>Matches a dotted TFM folder such as <c>net8.0</c>, <c>netstandard2.0</c> or <c>netcoreapp3.1</c>, with an optional platform suffix.</summary>
+    /// <returns>The compiled pattern.</returns>
+    [GeneratedRegex(@"^(?<family>netcoreapp|netstandard|net)(?<major>[0-9]{1,3})\.(?<minor>[0-9]{1,3})(?:-.*)?\z", RegexOptions.IgnoreCase)]
+    private static partial Regex DottedTargetFrameworkPattern();
+
+    /// <summary>Matches a .NET Framework TFM folder such as <c>net462</c> or <c>net48</c>, with an optional platform suffix.</summary>
+    /// <returns>The compiled pattern.</returns>
+    [GeneratedRegex(@"^net(?<digits>[0-9]{2,3})(?:-.*)?\z", RegexOptions.IgnoreCase)]
+    private static partial Regex LegacyFrameworkPattern();
 
     /// <summary>Matches a NuGet package id: 1-100 characters, starting with a letter, digit or underscore.</summary>
     /// <returns>The compiled pattern.</returns>
