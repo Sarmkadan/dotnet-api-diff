@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace DotnetApiDiff;
 
 /// <summary>
@@ -6,6 +8,12 @@ namespace DotnetApiDiff;
 /// </summary>
 public static class ApiDiffOptionsValidator
 {
+    private static readonly Regex PackageIdPattern = new(@"^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\z", RegexOptions.CultureInvariant);
+
+    private static readonly Regex NuGetVersionPattern = new(
+        @"^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z",
+        RegexOptions.CultureInvariant);
+
     /// <summary>
     /// Collects every configuration problem in <paramref name="options"/>.
     /// </summary>
@@ -32,7 +40,7 @@ public static class ApiDiffOptionsValidator
 
         if (options.Baseline is not null && options.Candidate is not null)
         {
-            if (options.Baseline == options.Candidate)
+            if (IsSameSource(options.Baseline, options.Candidate))
             {
                 errors.Add(
                     $"{nameof(ApiDiffOptions.Baseline)} and {nameof(ApiDiffOptions.Candidate)} must not be the same source; " +
@@ -102,9 +110,124 @@ public static class ApiDiffOptionsValidator
     /// <param name="errors">The list that collects error messages.</param>
     private static void ValidateSource(string propertyName, ApiSource source, List<string> errors)
     {
-        if (source.Kind == ApiSourceKind.File && !source.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        if (source.Kind == ApiSourceKind.File)
         {
-            errors.Add($"{propertyName}.{nameof(ApiSource.Path)} must end with '.dll' for file sources, but was '{source.Path}'.");
+            if (!source.Path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                errors.Add($"{propertyName}.{nameof(ApiSource.Path)} must end with '.dll' for file sources, but was '{source.Path}'.");
+            }
+
+            if (source.Path.Contains('\0'))
+            {
+                errors.Add($"{propertyName}.{nameof(ApiSource.Path)} must not contain NUL characters.");
+            }
+        }
+        else if (source.Kind == ApiSourceKind.NuGet)
+        {
+            ValidateNuGetSource(propertyName, source, errors);
+        }
+    }
+
+    /// <summary>
+    /// Checks the package id, version and feed URL of a NuGet source. Error messages never include the feed's
+    /// user info or query string.
+    /// </summary>
+    /// <param name="propertyName">The name of the <see cref="ApiDiffOptions"/> property holding <paramref name="source"/>.</param>
+    /// <param name="source">A source of kind <see cref="ApiSourceKind.NuGet"/>.</param>
+    /// <param name="errors">The list that collects error messages.</param>
+    private static void ValidateNuGetSource(string propertyName, ApiSource source, List<string> errors)
+    {
+        if (source.PackageId is not null && !IsValidPackageId(source.PackageId))
+        {
+            errors.Add($"{propertyName}.{nameof(ApiSource.PackageId)} '{source.PackageId}' is not a valid NuGet package id.");
+        }
+
+        if (source.Version is not null && !NuGetVersionPattern.IsMatch(source.Version))
+        {
+            errors.Add($"{propertyName}.{nameof(ApiSource.Version)} '{source.Version}' is not a valid NuGet version.");
+        }
+
+        if (!Uri.TryCreate(source.Path, UriKind.Absolute, out Uri? feed) || feed.Scheme is not ("https" or "http"))
+        {
+            errors.Add(
+                $"{propertyName}.{nameof(ApiSource.Path)} '{DescribeFeed(feed)}' is not a valid NuGet feed URL; " +
+                "expected an absolute https:// or http:// URL, e.g. https://api.nuget.org/v3/index.json.");
+        }
+    }
+
+    private static bool IsValidPackageId(string packageId)
+    {
+        return PackageIdPattern.IsMatch(packageId) && !packageId.Contains("..", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Renders a feed URL for an error message as scheme, host and path only.
+    /// </summary>
+    /// <param name="feed">The parsed feed URL, or <see langword="null"/> when it is not an absolute URI.</param>
+    /// <returns>The reduced URL, or <c>&lt;invalid url&gt;</c> when <paramref name="feed"/> is <see langword="null"/>.</returns>
+    private static string DescribeFeed(Uri? feed)
+    {
+        if (feed is null)
+        {
+            return "<invalid url>";
+        }
+
+        // Some schemes (e.g. ftp) keep the query inside AbsolutePath, percent-encoded; cut it at the first '?' or '#'.
+        string path = feed.AbsolutePath;
+        int end = path.Length;
+        foreach (string marker in new[] { "%3F", "%23" })
+        {
+            int index = path.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index >= 0 && index < end)
+            {
+                end = index;
+            }
+        }
+
+        return $"{feed.Scheme}://{feed.Host}{path[..end]}";
+    }
+
+    /// <summary>
+    /// Decides whether two sources name the same input, in which case comparing them yields an empty diff.
+    /// </summary>
+    /// <param name="left">The first source.</param>
+    /// <param name="right">The second source.</param>
+    /// <returns><see langword="true"/> when both sources refer to the same file or the same NuGet package and feed.</returns>
+    private static bool IsSameSource(ApiSource left, ApiSource right)
+    {
+        if (left.Kind != right.Kind)
+        {
+            return false;
+        }
+
+        if (left.Kind == ApiSourceKind.File)
+        {
+            return IsSameFile(left.Path, right.Path);
+        }
+
+        return string.Equals(left.PackageId, right.PackageId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(left.Version, right.Version, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(left.Path.TrimEnd('/'), right.Path.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Compares two file paths after resolving them to full paths. Falls back to raw ordinal equality when a path
+    /// cannot be normalized.
+    /// </summary>
+    /// <param name="left">The first file path.</param>
+    /// <param name="right">The second file path.</param>
+    /// <returns><see langword="true"/> when both paths resolve to the same file.</returns>
+    private static bool IsSameFile(string left, string right)
+    {
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        try
+        {
+            return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), comparison);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Equals(left, right, StringComparison.Ordinal);
         }
     }
 }
