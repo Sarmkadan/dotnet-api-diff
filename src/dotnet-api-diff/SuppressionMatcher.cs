@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace DotnetApiDiff;
 
 /// <summary>
@@ -22,7 +20,7 @@ public sealed class SuppressionMatcher
         ArgumentNullException.ThrowIfNull(suppressions);
 
         _entries = suppressions.Entries
-            .Select(entry => new CompiledEntry(entry.Member, CompileMember(entry.Member), entry.Kind))
+            .Select(entry => new CompiledEntry(entry.Member, entry.Member.Contains('*', StringComparison.Ordinal), entry.Kind))
             .ToArray();
     }
 
@@ -63,8 +61,8 @@ public sealed class SuppressionMatcher
                 continue;
             }
 
-            if (entry.Pattern is { } pattern
-                ? pattern.IsMatch(change.Member)
+            if (entry.HasWildcard
+                ? WildcardMatch(entry.Member, change.Member)
                 : string.Equals(entry.Member, change.Member, StringComparison.Ordinal))
             {
                 return true;
@@ -75,24 +73,57 @@ public sealed class SuppressionMatcher
     }
 
     /// <summary>
-    /// Compiles a member pattern to an anchored regular expression when it contains a wildcard.
+    /// Matches <paramref name="text"/> against a pattern in which each <c>*</c> matches any sequence of characters, including none.
     /// </summary>
-    /// <param name="member">The member from a suppression entry.</param>
-    /// <returns>The compiled pattern, or <see langword="null"/> when <paramref name="member"/> has no <c>*</c> and needs an exact match.</returns>
-    private static Regex? CompileMember(string member)
+    /// <remarks>
+    /// Uses the greedy two-pointer algorithm with a single backtrack point: on mismatch it returns to the most recent <c>*</c>
+    /// and lets it consume one more character. Runs in O(pattern × text) time without allocating, so a hostile pattern cannot
+    /// cause catastrophic backtracking. Comparison is ordinal and case-sensitive; consecutive <c>*</c> behave like one.
+    /// </remarks>
+    /// <param name="pattern">The glob pattern from a suppression entry.</param>
+    /// <param name="text">The member signature to test.</param>
+    /// <returns><see langword="true"/> if the whole <paramref name="text"/> matches <paramref name="pattern"/>; otherwise <see langword="false"/>.</returns>
+    private static bool WildcardMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
     {
-        if (!member.Contains('*', StringComparison.Ordinal))
+        int patternIndex = 0;
+        int textIndex = 0;
+        int starPatternIndex = -1;
+        int starTextIndex = -1;
+
+        while (textIndex < text.Length)
         {
-            return null;
+            if (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+            {
+                starPatternIndex = patternIndex++;
+                starTextIndex = textIndex;
+            }
+            else if (patternIndex < pattern.Length && pattern[patternIndex] == text[textIndex])
+            {
+                patternIndex++;
+                textIndex++;
+            }
+            else if (starPatternIndex >= 0)
+            {
+                patternIndex = starPatternIndex + 1;
+                textIndex = ++starTextIndex;
+            }
+            else
+            {
+                return false;
+            }
         }
 
-        string pattern = string.Join(".*", member.Split('*').Select(Regex.Escape));
-        return new Regex(@"\A" + pattern + @"\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+        while (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+        {
+            patternIndex++;
+        }
+
+        return patternIndex == pattern.Length;
     }
 
     /// <summary>A suppression entry with its member pattern prepared for matching.</summary>
     /// <param name="Member">The member as written in the suppression file.</param>
-    /// <param name="Pattern">The compiled glob, or <see langword="null"/> for an exact match.</param>
+    /// <param name="HasWildcard">Whether <paramref name="Member"/> contains <c>*</c> and must be matched as a glob rather than compared exactly.</param>
     /// <param name="Kind">The change kind the entry applies to, or <see langword="null"/> for any kind.</param>
-    private sealed record CompiledEntry(string Member, Regex? Pattern, ApiChangeKind? Kind);
+    private sealed record CompiledEntry(string Member, bool HasWildcard, ApiChangeKind? Kind);
 }
