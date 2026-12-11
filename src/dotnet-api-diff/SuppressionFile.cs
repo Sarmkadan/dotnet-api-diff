@@ -83,7 +83,10 @@ public sealed class SuppressionFile
         }
         catch (JsonException exception)
         {
-            throw new InvalidDataException("Suppression file is not valid JSON of the expected shape.", exception);
+            string message = exception.LineNumber is long line && exception.Path is string path
+                ? $"Suppression file is not valid JSON of the expected shape (line {line + 1}, path '{path}'): {exception.Message}"
+                : "Suppression file is not valid JSON of the expected shape.";
+            throw new InvalidDataException(message, exception);
         }
 
         if (document is null)
@@ -91,20 +94,29 @@ public sealed class SuppressionFile
             throw new InvalidDataException("Suppression file must contain a JSON object.");
         }
 
-        var entries = new List<SuppressionEntry>();
-        foreach (SuppressionDto dto in document.Suppressions ?? [])
+        List<SuppressionDto> items = document.Suppressions ?? [];
+        var entries = new List<SuppressionEntry>(items.Count);
+        for (int index = 0; index < items.Count; index++)
         {
-            if (string.IsNullOrWhiteSpace(dto.Member))
+            SuppressionDto? dto = items[index];
+            if (dto is null)
             {
-                throw new InvalidDataException("Every suppression entry must have a non-empty 'member'.");
+                throw new InvalidDataException($"Suppression entry #{index} must be a JSON object.");
             }
 
-            if (string.IsNullOrWhiteSpace(dto.Justification))
+            string? member = dto.Member?.Trim();
+            if (string.IsNullOrEmpty(member))
             {
-                throw new InvalidDataException($"Suppression for '{dto.Member}' must have a non-empty 'justification'.");
+                throw new InvalidDataException($"Suppression entry #{index} must have a non-empty 'member'.");
             }
 
-            entries.Add(new SuppressionEntry(dto.Member, dto.Kind, dto.Justification));
+            string? justification = dto.Justification?.Trim();
+            if (string.IsNullOrEmpty(justification))
+            {
+                throw new InvalidDataException($"Suppression entry #{index} for '{member}' must have a non-empty 'justification'.");
+            }
+
+            entries.Add(new SuppressionEntry(member, dto.Kind, justification));
         }
 
         return new SuppressionFile(entries);
@@ -119,7 +131,7 @@ public sealed class SuppressionFile
             AllowTrailingCommas = true,
         };
 
-        options.Converters.Add(new JsonStringEnumConverter());
+        options.Converters.Add(new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false));
         return options;
     }
 
