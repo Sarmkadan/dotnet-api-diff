@@ -617,26 +617,39 @@ public sealed class SemVerBreakingChangeClassifier : IBreakingChangeClassifier
 
     private static ApiChange ClassifyModification(ApiChange change, ApiSurface baseline, ApiSurface candidate)
     {
-        var before = baseline.Members[change.Member];
-        var after = candidate.Members[change.Member];
+        if (!baseline.Members.TryGetValue(change.Member, out var before)
+            || !candidate.Members.TryGetValue(change.Member, out var after))
+        {
+            throw new ArgumentException($"Modified change '{change.Member}' must exist in both surfaces.", nameof(change));
+        }
 
-        // The only allowed difference is a new [Obsolete] marker: the member is still callable.
-        var onlyBecameObsolete = before.Kind == after.Kind
-            && string.Equals(before.DeclaringType, after.DeclaringType, StringComparison.Ordinal)
-            && !before.IsObsolete
-            && after.IsObsolete;
+        var sameKindAndType = before.Kind == after.Kind
+            && string.Equals(before.DeclaringType, after.DeclaringType, StringComparison.Ordinal);
 
-        return onlyBecameObsolete
-            ? change with
+        // Adding or removing [Obsolete] alone leaves the member callable with the same signature.
+        if (sameKindAndType && !before.IsObsolete && after.IsObsolete)
+        {
+            return change with
             {
                 Severity = ChangeSeverity.None,
                 Rationale = "Member marked obsolete; still callable.",
-            }
-            : change with
-            {
-                Severity = ChangeSeverity.Breaking,
-                Rationale = "Signature or shape changed.",
             };
+        }
+
+        if (sameKindAndType && before.IsObsolete && !after.IsObsolete)
+        {
+            return change with
+            {
+                Severity = ChangeSeverity.None,
+                Rationale = "Member is no longer marked obsolete; still callable.",
+            };
+        }
+
+        return change with
+        {
+            Severity = ChangeSeverity.Breaking,
+            Rationale = "Signature or shape changed.",
+        };
     }
 
     /// <inheritdoc />

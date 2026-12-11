@@ -112,8 +112,8 @@ changes are expected in a minor release.
 
 Each `ApiChange` has a `Kind` (`ApiChangeKind`) and a `Severity` (`ChangeSeverity`). `Member` is the canonical signature
 with a prefix for the member type (`T:` type, `M:` method or constructor, `P:` property, `F:` field, `E:` event). Method
-signatures contain parameter types but not return types, so a `Modified` change is only produced when a member's
-`[Obsolete]` state changes. A generic method carries a doc-comment-style arity marker (` ``N `, for example `M:Acme.Sdk.Client.Convert``1(System.String)`), and a property with index parameters lists them in parentheses (for example `P:Acme.Sdk.Grid.Item(System.Int32)`); plain properties have no parentheses.
+signatures contain parameter types but not return types, so a `Modified` change is produced when a member's
+`[Obsolete]` state or declaring type changes. Adding or removing `[Obsolete]` alone is `None`; any other modification is `Breaking`. A generic method carries a doc-comment-style arity marker (` ``N `, for example `M:Acme.Sdk.Client.Convert``1(System.String)`), and a property with index parameters lists them in parentheses (for example `P:Acme.Sdk.Grid.Item(System.Int32)`); plain properties have no parentheses.
 
 | `Kind` | `Severity` | Example `Member` | Rationale (as reported) |
 |--------|------------|------------------|-------------------------|
@@ -121,7 +121,7 @@ signatures contain parameter types but not return types, so a `Modified` change 
 | `Removed` | `Breaking` | `P:Acme.Sdk.Client.Timeout` | Public member removed; consumers calling it will fail to compile or load. |
 | `Removed` | `None` | `M:Acme.Sdk.Client.Connect(System.String)`, `[Obsolete]` in the baseline, with `AllowRemovingObsoleteMembers` set | Member was [Obsolete] in the baseline; removal allowed by the [Obsolete] policy (AllowRemovingObsoleteMembers). |
 | `Modified` | `None` | `T:Acme.Sdk.LegacyClient`, which gained `[Obsolete]` | Member marked obsolete; still callable. |
-| `Modified` | `Breaking` | `M:Acme.Sdk.Client.Send(System.String)`, which lost its `[Obsolete]` | Signature or shape changed. |
+| `Modified` | `None` | `M:Acme.Sdk.Client.Send(System.String)`, which lost its `[Obsolete]` | Member is no longer marked obsolete; still callable. |
 
 ### Console gate
 
