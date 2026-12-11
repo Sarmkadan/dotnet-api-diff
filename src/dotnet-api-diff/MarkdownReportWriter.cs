@@ -62,8 +62,8 @@ public sealed class MarkdownReportWriter
 
     private static void AppendRow(StringBuilder builder, ApiChange change)
     {
-        string member = $"`{EscapeCell(change.Member)}`";
-        string rationale = EscapeCell(change.Rationale);
+        string member = ToCodeSpan(change.Member);
+        string rationale = EscapeCell(EscapeHtml(change.Rationale));
 
         if (change.IsSuppressed)
         {
@@ -84,6 +84,38 @@ public sealed class MarkdownReportWriter
         ChangeSeverity.Additive => 1,
         _ => 2,
     };
+
+    /// <summary>
+    /// Wraps text in a code span whose delimiter is longer than any backtick run inside the text, so that
+    /// names such as <c>Repository`1</c> do not close the span early.
+    /// </summary>
+    private static string ToCodeSpan(string text)
+    {
+        int longestRun = 0;
+        int run = 0;
+        foreach (char c in text)
+        {
+            run = c == '`' ? run + 1 : 0;
+            longestRun = Math.Max(longestRun, run);
+        }
+
+        string delimiter = new('`', longestRun + 1);
+        string content = EscapeCell(text);
+
+        // CommonMark strips one leading and one trailing space when both are present, so padding
+        // keeps backticks at the edges of the content intact.
+        if (longestRun > 0)
+        {
+            content = $" {content} ";
+        }
+
+        return delimiter + content + delimiter;
+    }
+
+    private static string EscapeHtml(string text) =>
+        text.Replace("&", "&amp;", StringComparison.Ordinal)
+            .Replace("<", "&lt;", StringComparison.Ordinal)
+            .Replace(">", "&gt;", StringComparison.Ordinal);
 
     private static string EscapeCell(string text) =>
         text.Replace("|", "\\|", StringComparison.Ordinal)
