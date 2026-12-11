@@ -52,9 +52,27 @@ public sealed class ApiDiffEngine : IApiDiffEngine
         }
 
         var requiredBump = _classifier.ComputeRequiredBump(changes.Where(change => !change.IsSuppressed));
-        var isCompatible = DeclaredVersionValidator.IsCompatible(baseline.AssemblyVersion, options.DeclaredVersion, requiredBump);
+        var isCompatible = DeclaredVersionValidator.IsCompatible(
+            ResolveBaselineVersion(options.Baseline, baseline), options.DeclaredVersion, requiredBump);
 
         return new ApiDiffResult(baseline, candidate, changes, requiredBump, isCompatible);
+    }
+
+    /// <summary>
+    /// Chooses the version the declared version is checked against. For NuGet baselines this is the package version
+    /// (pre-release suffix dropped), because packages often pin the assembly version to the major only.
+    /// Otherwise, or when the package version is not valid SemVer, it is the assembly version from metadata.
+    /// </summary>
+    private static Version ResolveBaselineVersion(ApiSource baselineSource, ApiSurface baseline)
+    {
+        if (baselineSource.Kind == ApiSourceKind.NuGet &&
+            SemVerVersion.TryParse(baselineSource.Version, out SemVerVersion? packageVersion) &&
+            packageVersion is not null)
+        {
+            return new Version(packageVersion.Major, packageVersion.Minor, packageVersion.Patch);
+        }
+
+        return baseline.AssemblyVersion;
     }
 }
 

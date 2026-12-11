@@ -103,7 +103,7 @@ changes need a larger SemVer bump than the version you declared.
 - `RequiredBump` - the minimum `SemVerBump` (`None`, `Patch`, `Minor` or `Major`) implied by the unsuppressed changes.
   `None` means there are no unsuppressed changes; changes with `ChangeSeverity.None` alone give `Patch`.
 - `IsCompatibleWithDeclaredVersion` - `true` when `ApiDiffOptions.DeclaredVersion` satisfies `RequiredBump`, or when no
-  declared version was set. While the baseline is `0.x`, a `Major` requirement is also satisfied by a minor increase.
+  declared version was set. The baseline version is the NuGet package version for NuGet sources and the assembly version for file sources. While the baseline is `0.x`, a `Major` requirement is also satisfied by a minor increase.
 
 Gate on `HasBreakingChanges` and `IsCompatibleWithDeclaredVersion`, not on the number of entries in `Changes`: additive
 changes are expected in a minor release.
