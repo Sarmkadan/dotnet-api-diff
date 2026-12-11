@@ -412,19 +412,63 @@ internal sealed class MinimalSignatureTypeProvider : ISignatureTypeProvider<stri
     /// <inheritdoc />
     public string GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind)
     {
+        const int maxNestingDepth = 64;
         var typeDef = reader.GetTypeDefinition(handle);
         var name = reader.GetString(typeDef.Name);
-        var ns = reader.GetString(typeDef.Namespace);
-        return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+        if (!typeDef.IsNested)
+        {
+            var ns = reader.GetString(typeDef.Namespace);
+            return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+        }
+
+        // Nested types have an empty namespace in metadata; rebuild Ns.Outer+Inner from the enclosing chain.
+        var parts = new Stack<string>();
+        parts.Push(name);
+        var current = typeDef;
+        while (current.IsNested)
+        {
+            if (parts.Count >= maxNestingDepth)
+            {
+                throw new BadImageFormatException("Nested type chain exceeds the maximum supported depth.");
+            }
+
+            current = reader.GetTypeDefinition(current.GetDeclaringType());
+            parts.Push(reader.GetString(current.Name));
+        }
+
+        var outerNs = reader.GetString(current.Namespace);
+        var fullName = string.Join("+", parts);
+        return string.IsNullOrEmpty(outerNs) ? fullName : $"{outerNs}.{fullName}";
     }
 
     /// <inheritdoc />
     public string GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
     {
-        var typeRef = reader.GetTypeReference(handle);
-        var name = reader.GetString(typeRef.Name);
-        var ns = reader.GetString(typeRef.Namespace);
-        return string.IsNullOrEmpty(ns) ? name : $"{ns}.{name}";
+        const int maxNestingDepth = 64;
+        // A TypeRef whose resolution scope is another TypeRef is a nested type; its namespace lives on the outermost ref.
+        var parts = new Stack<string>();
+        var currentHandle = handle;
+        string ns;
+        while (true)
+        {
+            if (parts.Count >= maxNestingDepth)
+            {
+                throw new BadImageFormatException("Nested type reference chain exceeds the maximum supported depth.");
+            }
+
+            var typeRef = reader.GetTypeReference(currentHandle);
+            parts.Push(reader.GetString(typeRef.Name));
+            if (typeRef.ResolutionScope.Kind != HandleKind.TypeReference)
+            {
+                ns = reader.GetString(typeRef.Namespace);
+                break;
+            }
+
+            currentHandle = (TypeReferenceHandle)typeRef.ResolutionScope;
+        }
+
+        var fullName = string.Join("+", parts);
+        return string.IsNullOrEmpty(ns) ? fullName : $"{ns}.{fullName}";
     }
 
     /// <inheritdoc />
