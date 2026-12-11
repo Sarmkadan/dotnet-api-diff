@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace DotnetApiDiff;
 
@@ -8,7 +9,7 @@ namespace DotnetApiDiff;
 /// Downloads the <c>.nupkg</c> from a v3 feed into a cache directory and extracts the package's
 /// assembly that matches the package id, so it can be read by the surface extractor.
 /// </summary>
-public sealed class NuGetPackageResolver
+public sealed partial class NuGetPackageResolver
 {
     private static readonly string[] PreferredTargetFrameworks =
     [
@@ -47,6 +48,9 @@ public sealed class NuGetPackageResolver
     /// <returns>The full path of the extracted <c>{PackageId}.dll</c>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="source"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">The source is not a NuGet source or lacks a package id or version.</exception>
+    /// <exception cref="ArgumentException">
+    /// The package id or version is malformed (path separators, <c>..</c>, or characters outside the NuGet grammar), or the cache path would resolve outside the cache directory. Thrown before any request is sent.
+    /// </exception>
     /// <exception cref="HttpRequestException">The feed or the package could not be fetched (for example, a 404).</exception>
     /// <exception cref="InvalidOperationException">
     /// The feed does not advertise a package base address, or the package has no matching assembly under <c>lib/</c>.
@@ -68,8 +72,11 @@ public sealed class NuGetPackageResolver
         string packageId = source.PackageId;
         string version = source.Version;
 
+        ValidatePackageId(packageId);
+        ValidateVersion(version);
+        string packageDirectory = CombineCachePath(_cacheDirectory, packageId, version);
+
         string baseAddress = await GetPackageBaseAddressAsync(source.Path, cancellationToken);
-        string packageDirectory = Path.Combine(_cacheDirectory, packageId, version);
         string nupkgPath = await EnsurePackageDownloadedAsync(baseAddress, packageId, version, packageDirectory, cancellationToken);
 
         return ExtractAssembly(nupkgPath, packageDirectory, packageId, version);
@@ -194,5 +201,46 @@ public sealed class NuGetPackageResolver
             tfm => string.Equals(tfm, framework, StringComparison.OrdinalIgnoreCase));
 
         return index >= 0 ? index : PreferredTargetFrameworks.Length;
+    }
+
+    /// <summary>Matches a NuGet package id: 1-100 characters, starting with a letter, digit or underscore.</summary>
+    /// <returns>The compiled pattern.</returns>
+    [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\z")]
+    private static partial Regex PackageIdPattern();
+
+    /// <summary>Matches a NuGet version string: 1-128 characters, starting with a letter or digit.</summary>
+    /// <returns>The compiled pattern.</returns>
+    [GeneratedRegex(@"^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}\z")]
+    private static partial Regex VersionPattern();
+
+    private static void ValidatePackageId(string packageId)
+    {
+        if (!PackageIdPattern().IsMatch(packageId) || packageId.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"'{packageId}' is not a valid NuGet package id.", "source");
+        }
+    }
+
+    private static void ValidateVersion(string version)
+    {
+        if (!VersionPattern().IsMatch(version) || version.Contains("..", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"'{version}' is not a valid NuGet package version.", "source");
+        }
+    }
+
+    private static string CombineCachePath(string cacheDirectory, string packageId, string version)
+    {
+        string packageDirectory = Path.Combine(cacheDirectory, packageId, version);
+
+        string root = Path.GetFullPath(cacheDirectory);
+        string rootPrefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        if (!Path.GetFullPath(packageDirectory).StartsWith(rootPrefix, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Package '{packageId}' {version} would be cached outside the cache directory.", "source");
+        }
+
+        return packageDirectory;
     }
 }
